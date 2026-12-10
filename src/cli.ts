@@ -40,8 +40,14 @@ function number(value: string, label: string) {
 
 function inputs(values: Map<string, string>): Inputs {
   const file = (name: string) => resolve(take(values, name));
-  return { catalog: file("--catalog"), receipts: file("--receipts"), inventory: file("--inventory"),
+  const advisories = values.get("--advisories");
+  values.delete("--advisories");
+  const source: Inputs = { catalog: file("--catalog"), receipts: file("--receipts"), inventory: file("--inventory"),
     plan: file("--plan"), width: number(take(values, "--width", "8192"), "read width") };
+  if (advisories !== undefined) {
+    source.advisories = resolve(advisories);
+  }
+  return source;
 }
 
 function ensureEmpty(args: Map<string, string>) {

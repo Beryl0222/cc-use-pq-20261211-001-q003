@@ -3,6 +3,7 @@ import { link, open, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { catalog } from "../catalog/loans.js";
 import { canonical, fields, natural, sha } from "../catalog/schema.js";
+import { advisories, AdvisoryIndex } from "../custody/advisories.js";
 import { inspect } from "../custody/inspection.js";
 import { receipts, ReceiptIndex } from "../custody/receipts.js";
 import { hash } from "../wire/frame.js";
@@ -15,19 +16,28 @@ export interface Inputs {
   inventory: string;
   plan: string;
   width: number;
+  advisories?: string;
 }
 
 const digest = (value: unknown) => hash(canonical(value));
 
 export async function preview(input: Inputs, cutoff: number) {
   natural(cutoff, "report minute");
-  const [catalogInput, receiptInput, planInput, source] = await Promise.all([
+  const [catalogInput, receiptInput, planInput, source, advisoryInput] = await Promise.all([
     readJson(input.catalog), readJson(input.receipts), readJson(input.plan), collectBooks(input.inventory, input.width),
+    input.advisories === undefined ? Promise.resolve(undefined) : readJson(input.advisories),
   ]);
   const scope = catalog(catalogInput);
-  const findings = inspect(scope, source.books, new ReceiptIndex(receipts(receiptInput), cutoff), cutoff, source.faults);
-  return { format: "loan-handoff/1", edition: scope.edition, cutoff,
-    inputs: { catalog: digest(catalogInput), receipts: digest(receiptInput), plan: digest(planInput) },
+  const weighing = advisoryInput === undefined ? undefined
+    : new AdvisoryIndex(advisories(advisoryInput), cutoff, scope);
+  const findings = inspect(scope, source.books, new ReceiptIndex(receipts(receiptInput), cutoff), cutoff,
+    source.faults, weighing);
+  const inputs: Record<string, string> = { catalog: digest(catalogInput), receipts: digest(receiptInput),
+    plan: digest(planInput) };
+  if (advisoryInput !== undefined) {
+    inputs.advisories = digest(advisoryInput);
+  }
+  return { format: "loan-handoff/1", edition: scope.edition, cutoff, inputs,
     streams: source.stamps, ...findings, schedule: receivingPlan(planInput, scope, findings.checked, cutoff) };
 }
 
