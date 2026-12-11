@@ -1,6 +1,13 @@
-export function fields(value: unknown, expected: ReadonlyArray<string>, scope: string) {
+export function fields(
+  value: unknown, expected: ReadonlyArray<string>, scope: string,
+  options: { optional?: ReadonlyArray<string> } = {},
+) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(scope + " must be an object");
+  }
+  const optional = options.optional ?? [];
+  if (optional.some(name => !expected.includes(name))) {
+    throw new Error(scope + " declares an unknown optional field");
   }
   const data = value as Record<string, unknown>;
   for (const name of Object.keys(data)) {
@@ -100,6 +107,8 @@ export function canonical(value: unknown): string {
     return "[" + value.map(canonical).join(",") + "]";
   }
   const object = value as Record<string, unknown>;
-  return "{" + Object.keys(object).sort(order).map(key =>
+  // JSON.stringify omits undefined object members, so the digest must too:
+  // otherwise an issued report could not reproduce after a JSON round trip.
+  return "{" + Object.keys(object).filter(key => object[key] !== undefined).sort(order).map(key =>
     JSON.stringify(key) + ":" + canonical(object[key])).join(",") + "}";
 }

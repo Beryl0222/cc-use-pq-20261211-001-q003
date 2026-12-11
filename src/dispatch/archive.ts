@@ -6,6 +6,7 @@ import { canonical, fields, natural, sha } from "../catalog/schema.js";
 import { inspect } from "../custody/inspection.js";
 import { receipts, ReceiptIndex } from "../custody/receipts.js";
 import { hash } from "../wire/frame.js";
+import type { Span } from "../wire/frame.js";
 import { collectBooks, evidence, readJson } from "../wire/intake-files.js";
 import { receivingPlan } from "./receiving.js";
 
@@ -25,7 +26,9 @@ export async function preview(input: Inputs, cutoff: number) {
     readJson(input.catalog), readJson(input.receipts), readJson(input.plan), collectBooks(input.inventory, input.width),
   ]);
   const scope = catalog(catalogInput);
-  const findings = inspect(scope, source.books, new ReceiptIndex(receipts(receiptInput), cutoff), cutoff, source.faults);
+  const statements = source.weighings.resolve(cutoff);
+  const findings = inspect(scope, source.books, new ReceiptIndex(receipts(receiptInput), cutoff), cutoff,
+    source.faults, statements);
   return { format: "loan-handoff/1", edition: scope.edition, cutoff,
     inputs: { catalog: digest(catalogInput), receipts: digest(receiptInput), plan: digest(planInput) },
     streams: source.stamps, ...findings, schedule: receivingPlan(planInput, scope, findings.checked, cutoff) };
@@ -64,9 +67,10 @@ export async function archived(file: string): Promise<Envelope> {
   const value = fields(await readJson(file), ["report", "checksum"], "archived envelope");
   const checksum = sha(value.checksum, "report checksum");
   const report = fields(value.report, ["format", "edition", "cutoff", "inputs", "streams", "checked",
-    "other", "faults", "schedule"], "archived report");
+    "other", "faults", "schedule", "agreements", "massBasis"], "archived report");
   if (report.format !== "loan-handoff/1" || digest(report) !== checksum ||
-      !Array.isArray(report.streams) || !Array.isArray(report.checked) || !Array.isArray(report.schedule)) {
+      !Array.isArray(report.streams) || !Array.isArray(report.checked) || !Array.isArray(report.schedule) ||
+      !Array.isArray(report.agreements)) {
     throw new Error("archive payload or checksum does not match");
   }
   natural(report.cutoff, "archived minute");
@@ -82,16 +86,36 @@ export async function verify(input: Inputs, file: string) {
   return { verified: true, checksum };
 }
 
+async function original(inventory: string, report: Report, span: Span) {
+  const stamp = report.streams.find(row => row.source === span.source);
+  if (!stamp) {
+    throw new Error("report has no source stamp");
+  }
+  return evidence(inventory, stamp, span);
+}
+
+/**
+ * The original byte ranges behind a finding, including the weighing clause and
+ * seal that fixed the agreed mass.  Evidence is taken from the same sources the
+ * signed report was issued over, so a later statement cannot substitute it.
+ */
 export async function trace(file: string, inventory: string, book: string, object: string) {
   const { report } = await archived(file);
   const item = report.checked.find(row => row.book === book)?.items.find(row => row.object === object);
   if (!item?.span) {
     throw new Error("report has no original item evidence");
   }
-  const stamp = report.streams.find(row => row.source === item.span!.source);
-  if (!stamp) {
-    throw new Error("report has no source stamp");
-  }
-  return { book, object, finding: item.state, span: item.span,
-    originalBase64: await evidence(inventory, stamp, item.span) };
+  const agreement = item.agreementSpan
+    ? { agreement: item.agreement, revision: item.revision, basis: item.basis,
+      agreedMass: item.agreedMass, tolerance: item.tolerance,
+      span: item.agreementSpan,
+      originalBase64: await original(inventory, report, item.agreementSpan) }
+    : null;
+  const seal = item.sealSpan
+    ? { span: item.sealSpan, originalBase64: await original(inventory, report, item.sealSpan) }
+    : null;
+  return { book, object, finding: item.state, reason: item.reason, basis: item.basis,
+    revision: item.revision, agreedMass: item.agreedMass, tolerance: item.tolerance,
+    span: item.span, originalBase64: await original(inventory, report, item.span),
+    agreement, seal };
 }

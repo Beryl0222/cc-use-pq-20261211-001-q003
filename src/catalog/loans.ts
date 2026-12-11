@@ -1,10 +1,15 @@
 import { byTime, fields, id, interval, list, natural, order, positive, unique, type Interval } from "./schema.js";
 
+/**
+ * The signed catalog is the original loan agreement.  `mass`/`tolerance` are
+ * absent when the lender had not yet agreed a mass for that object; such an
+ * object needs a complete weighing statement before it can be accepted.
+ */
 export interface ObjectPolicy {
   object: string;
   crate: string;
-  mass: number;
-  tolerance: number;
+  mass?: number;
+  tolerance?: number;
   display: string;
 }
 
@@ -39,10 +44,19 @@ export interface Catalog {
 }
 
 function objectPolicy(raw: unknown): ObjectPolicy {
-  const row = fields(raw, ["object", "crate", "mass", "tolerance", "display"], "object policy");
+  const row = fields(raw, ["object", "crate", "mass", "tolerance", "display"], "object policy", {
+    optional: ["mass", "tolerance"],
+  });
+  const display = id(row.display, "display");
+  const base = { object: id(row.object, "object"), crate: id(row.crate, "crate"), display };
+  if (row.mass === undefined && row.tolerance === undefined) {
+    return base;
+  }
+  if (row.mass === undefined || row.tolerance === undefined) {
+    throw new Error("registered mass and tolerance must be stated together");
+  }
   const mass = positive(row.mass, "registered mass");
-  return { object: id(row.object, "object"), crate: id(row.crate, "crate"), mass,
-    tolerance: natural(row.tolerance, "tolerance", mass), display: id(row.display, "display") };
+  return { ...base, mass, tolerance: natural(row.tolerance, "tolerance", mass) };
 }
 
 function loan(raw: unknown): Loan {

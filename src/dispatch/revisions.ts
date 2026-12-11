@@ -8,7 +8,8 @@ function compact(item: Record) {
   return {
     proof: item.proof ?? "",
     state: item.state,
-    objectStates: item.items.map(row => [row.object, row.state, row.observedMass ?? null]),
+    objectStates: item.items.map(row => [row.object, row.state, row.observedMass ?? null,
+      row.agreedMass ?? null, row.tolerance ?? null, row.basis ?? null, row.revision ?? null]),
     crateStates: item.crates.map(row => [row.crate, row.inspection.state, row.inspection.witness]),
   };
 }

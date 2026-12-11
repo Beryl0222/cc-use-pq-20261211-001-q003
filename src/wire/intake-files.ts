@@ -3,7 +3,8 @@ import { open, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fields, id, list, natural, order, unique } from "../catalog/schema.js";
 import { BookIntake, type Book, type IntakeFault } from "./book.js";
-import { FrameReader, hash, type Span } from "./frame.js";
+import { FrameReader, hash, type Span, type WireItem } from "./frame.js";
+import { isMassPayload, WeighIntake } from "./weighing.js";
 
 const maxInput = 8 * 1024 * 1024;
 interface StreamFile {
@@ -59,7 +60,7 @@ async function inventory(file: string) {
   return { directory, entries: entries.sort((a, b) => order(a.source, b.source)) };
 }
 
-async function readStream(directory: string, entry: StreamFile, width: number) {
+async function readStream(directory: string, entry: StreamFile, width: number, weighings: WeighIntake) {
   const file = await open(await restricted(directory, entry.file), "r");
   try {
     const before = await file.stat({ bigint: true });
@@ -68,7 +69,16 @@ async function readStream(directory: string, entry: StreamFile, width: number) {
     }
     const digest = createHash("sha256");
     const intake = new BookIntake();
-    const reader = new FrameReader(entry.source, item => intake.receive(item));
+    // Weighing clauses are independent of book framing; they are routed to the
+    // shared intake so a statement split over several streams still closes.
+    const route = (item: WireItem) => {
+      if (item.kind === "record" && isMassPayload(item.payload)) {
+        weighings.receive(item);
+      } else {
+        intake.receive(item);
+      }
+    };
+    const reader = new FrameReader(entry.source, route);
     const buffer = Buffer.alloc(width);
     let size = 0;
     while (size < Number(before.size)) {
@@ -100,6 +110,7 @@ export async function collectBooks(file: string, width: number) {
   }
   const { directory, entries } = await inventory(file);
   const books: Book[] = [];
+  const weighings = new WeighIntake();
   const faults: IntakeFault[] = [];
   const stamps: FileStamp[] = [];
   const files = new Set<string>();
@@ -109,12 +120,13 @@ export async function collectBooks(file: string, width: number) {
       throw new Error("same source file is listed more than once");
     }
     files.add(target);
-    const result = await readStream(directory, entry, width);
+    const result = await readStream(directory, entry, width, weighings);
     books.push(...result.books);
     faults.push(...result.faults);
     stamps.push(result.stamp);
   }
-  return { books, faults, stamps };
+  faults.push(...weighings.faults);
+  return { books, weighings, faults, stamps };
 }
 
 export async function evidence(file: string, stamp: FileStamp, span: Span) {

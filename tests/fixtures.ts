@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Inputs } from "../src/dispatch/archive.js";
@@ -72,6 +72,37 @@ export function receipt(receipt: string, book: string, crate: string, seal: stri
   return { receipt, book, crate, museum: "Atrium", seal, proof, minute: 29, state: "confirmed" };
 }
 
+export interface ClauseSpec {
+  agreement?: string;
+  book: string;
+  lender: string;
+  revision?: number;
+  supersedes?: number;
+  object: string;
+  crate: string;
+  mass: number;
+  tolerance?: number;
+  received?: number;
+}
+
+/** A complete statement as exact payload frames; the seal covers these bytes. */
+export function weighing(parts: ClauseSpec[], closeMinute?: number) {
+  const agreement = parts[0].agreement ?? "Weigh1";
+  const revision = parts[0].revision ?? 1;
+  const payloads = parts.map((part, index) => ({
+    type: "weigh", agreement, book: part.book, lender: part.lender, revision,
+    supersedes: part.supersedes ?? 0, part: index + 1, parts: parts.length,
+    object: part.object, crate: part.crate, mass: part.mass, tolerance: part.tolerance ?? 0,
+    received: part.received ?? 20,
+  }));
+  const proof = contents(payloads.map(payload => hash(JSON.stringify(payload))));
+  const seal = {
+    type: "weigh-seal", agreement, book: parts[0].book, lender: parts[0].lender, revision,
+    count: parts.length, received: closeMinute ?? 21, contents: proof,
+  };
+  return { proof, payloads, seal, file: Buffer.concat([...payloads, seal].map(encodeFrame)) };
+}
+
 export async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "loan-fixture-"));
   const path = (name: string) => join(root, name);
@@ -91,4 +122,15 @@ export async function fixture() {
     inventory: path("inventory.json"), plan: path("plan.json"), width: 128 };
   return { path, inputs, json, slate, stamp, checks,
     close: () => rm(root, { recursive: true, force: true }) };
+}
+
+/** Overwrite a stream file and list it as an additional weighing source. */
+export async function weighingSource(
+  data: Awaited<ReturnType<typeof fixture>>, name: string, file: Buffer, source = "NorthScale",
+) {
+  await writeFile(data.path(name), file);
+  const inventory = JSON.parse(await readFile(data.inputs.inventory, "utf8"));
+  inventory.streams = inventory.streams.filter((row: { source: string }) => row.source !== source);
+  inventory.streams.push({ source, file: name });
+  await data.json("inventory.json", inventory);
 }
